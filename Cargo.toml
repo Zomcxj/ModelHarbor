@@ -40,6 +40,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemInformation",
     # 玻璃背景：DWM 亚克力 / 圆角（app::windowfx）
     "Win32_Graphics_Dwm",
+    # 单实例守卫：命名互斥体（app::single_instance）
+    "Win32_System_Threading",
+    "Win32_Security",
 ] }
 winresource = "0.1"
 # 本机用量统计的扫描内核：56 个 agent 的会话解析（pi / opencode / workbuddy / dsh

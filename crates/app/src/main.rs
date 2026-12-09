@@ -33,6 +33,13 @@ fn install_crash_logger() {
 }
 
 fn main() -> eframe::Result {
+    // 单实例：常驻托盘时再次启动只唤醒已有窗口，不再起第二个进程。
+    #[cfg(target_os = "windows")]
+    if !model_harbor_app::single_instance::acquire(model_harbor_app::single_instance::MUTEX_NAME) {
+        model_harbor_app::single_instance::restore_existing();
+        return Ok(());
+    }
+
     install_crash_logger();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

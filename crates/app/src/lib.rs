@@ -2,6 +2,8 @@ pub mod app;
 #[cfg(target_os = "windows")]
 pub mod cursor;
 pub mod motion;
+#[cfg(target_os = "windows")]
+pub mod single_instance;
 pub mod theme;
 #[cfg(target_os = "windows")]
 pub mod tray;
