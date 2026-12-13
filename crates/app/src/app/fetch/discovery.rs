@@ -142,10 +142,8 @@ pub(crate) fn format_hhmm(hour: i64, minute: i64) -> String {
 
 /// Unix seconds → that day's HH:MM (UTC).
 ///
-/// Compiled only in the non-Windows branch (`probe_clock_hhmm`'s fallback path) and in tests:
-/// Windows uses GetLocalTime local time and doesn't need it; without `cfg`, Windows non-test builds
-/// would raise dead_code (blocked outright by `-D warnings`).
-#[cfg(any(not(windows), test))]
+/// Used by `probe_clock_hhmm`'s UTC fallback on every platform: non-Windows has no local timezone, and Windows
+/// keeps it as the unreachable-but-honest branch behind [`crate::app::local_time::local_wall`]'s `Option`.
 pub(crate) fn hhmm_from_unix_utc(secs: i64) -> String {
     let rem = secs.rem_euclid(86_400);
     format_hhmm(rem / 3_600, rem % 3_600 / 60)
@@ -158,21 +156,25 @@ pub(crate) fn hhmm_from_unix_utc(secs: i64) -> String {
 pub(crate) fn probe_clock_hhmm() -> String {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::SYSTEMTIME;
-        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-        let mut local = SYSTEMTIME::default();
-        // SAFETY: `GetLocalTime` writes only this one struct.
-        unsafe { GetLocalTime(&mut local) };
-        format_hhmm(i64::from(local.wHour), i64::from(local.wMinute))
+        let local = crate::app::local_time::local_wall();
+        match local {
+            Some(wall) => format_hhmm(wall.hour, wall.minute),
+            // Unreachable on Windows, but falling back to UTC beats fabricating a time.
+            None => hhmm_from_unix_utc(unix_now_secs()),
+        }
     }
     #[cfg(not(windows))]
     {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs() as i64)
-            .unwrap_or(0);
-        hhmm_from_unix_utc(secs)
+        hhmm_from_unix_utc(unix_now_secs())
     }
+}
+
+/// Current Unix seconds (the UTC fallback's clock).
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------

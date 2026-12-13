@@ -185,6 +185,33 @@ pub fn hint(code: u16) -> Option<&'static str> {
     entry(code).map(|e| e.hint)
 }
 
+/// How much of a status explanation a caller wants.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verbosity {
+    /// One-line summary ([`label`]), for lists and status bars.
+    Short,
+    /// Full reason and advice ([`detail`]), for hovers and single-result cards.
+    Full,
+}
+
+/// One failed `ureq` call as a user-facing line.
+///
+/// Every simple request site needs the same two-way split — a status code gets the human table, a transport error
+/// gets sanitised (its `Display` embeds the URL, query string included) — and each was re-implementing it with its
+/// own wording. The status *verbosity* is the only genuine difference between callers.
+pub fn ureq_error_text(err: &ureq::Error, verbosity: Verbosity) -> String {
+    match err {
+        ureq::Error::Status(code, _) => match verbosity {
+            Verbosity::Short => label(*code),
+            Verbosity::Full => detail(*code),
+        },
+        ureq::Error::Transport(transport) => format!(
+            "网络错误：{}",
+            crate::util::sanitize_network_error(&transport.to_string())
+        ),
+    }
+}
+
 /// Cause classification: 4xx = request side, 5xx = relay / gateway / upstream side, else unknown.
 pub fn side(code: u16) -> &'static str {
     if (400..500).contains(&code) {
@@ -283,5 +310,53 @@ mod tests {
                 "{code} 重试无用，建议应先改配置：{h}"
             );
         }
+    }
+
+    /// Serve exactly one request with the given status line, then close.
+    fn one_shot_server(status: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+        let addr = listener.local_addr().expect("读取端口");
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let body = "{}";
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+            }
+        });
+        format!("http://{addr}/v1/models")
+    }
+
+    /// A status code goes through the human table, at the verbosity the caller asked for.
+    #[test]
+    fn ureq_error_text_maps_status_to_the_human_table() {
+        let url = one_shot_server("401 Unauthorized");
+        let err = ureq::get(&url).call().expect_err("401 应当报错");
+        assert_eq!(ureq_error_text(&err, Verbosity::Short), label(401));
+        assert_eq!(ureq_error_text(&err, Verbosity::Full), detail(401));
+    }
+
+    /// A transport failure is reported as a network error and never leaks the URL's query (it may carry `?key=`).
+    #[test]
+    fn ureq_error_text_sanitizes_transport_errors() {
+        // Bind then drop: the port is free, so connecting is refused without any HTTP exchange.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("占位端口");
+        let addr = listener.local_addr().expect("读取端口");
+        drop(listener);
+        let url = format!("http://{addr}/v1/models?key=SECRETVALUE#frag");
+        let err = ureq::get(&url).call().expect_err("连接失败应当报错");
+        let text = ureq_error_text(&err, Verbosity::Short);
+        assert!(
+            text.starts_with("网络错误："),
+            "运输层错误应归一为网络错误：{text}"
+        );
+        assert!(
+            !text.contains("SECRETVALUE"),
+            "错误文本不得泄露 query 里的密钥：{text}"
+        );
     }
 }

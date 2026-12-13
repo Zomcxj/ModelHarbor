@@ -16,6 +16,7 @@ mod fetch;
 mod health;
 mod ids;
 mod lifecycle;
+mod local_time;
 mod preview;
 mod providers;
 mod providers_form;

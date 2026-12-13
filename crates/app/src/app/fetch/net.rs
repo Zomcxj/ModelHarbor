@@ -11,15 +11,12 @@ pub(crate) fn latency_agent() -> ureq::Agent {
 }
 
 pub(crate) fn http_error(err: ureq::Error, elapsed: u64) -> String {
-    match err {
-        // A human reason and advice follow the status code (hover for the full text; cards show a short summary).
-        ureq::Error::Status(code, _) => {
-            format!("{}（{} ms）", crate::http_status::detail(code), elapsed)
-        }
-        ureq::Error::Transport(t) => {
-            format!("网络错误：{}", sanitize_network_error(&t.to_string()))
-        }
-    }
+    // A human reason and advice follow the status code (hover for the full text; cards show a short summary).
+    format!(
+        "{}（{} ms）",
+        crate::http_status::ureq_error_text(&err, crate::http_status::Verbosity::Full),
+        elapsed
+    )
 }
 
 /// The wire protocol's (api's) call shape: endpoint, auth, and minimal request body all differ.

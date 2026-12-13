@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 use super::App;
-use crate::app::bars::{sanitize_network_error, short_err};
+use crate::app::bars::short_err;
 
 /// Model discovery (the "discover models" button): background thread + channel + generation cancellation.
 mod discovery;

@@ -47,12 +47,8 @@ fn get_text(url: &str, read_secs: u64) -> Result<String, String> {
         .set("Accept", "application/json")
         .set("User-Agent", "ModelHarbor")
         .call()
-        .map_err(|err| match err {
-            ureq::Error::Status(code, _) => crate::http_status::label(code),
-            ureq::Error::Transport(transport) => format!(
-                "网络错误：{}",
-                crate::util::sanitize_network_error(&transport.to_string())
-            ),
+        .map_err(|err| {
+            crate::http_status::ureq_error_text(&err, crate::http_status::Verbosity::Short)
         })?;
     response.into_string().map_err(|err| err.to_string())
 }

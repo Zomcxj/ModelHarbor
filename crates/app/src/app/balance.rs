@@ -503,10 +503,9 @@ fn http_get(url: &str, secret: Option<&str>) -> Result<String, String> {
         Ok(response) => response
             .into_string()
             .map_err(|err| format!("读取响应失败：{}", err)),
-        Err(ureq::Error::Status(code, _)) => Err(crate::http_status::label(code)),
-        Err(ureq::Error::Transport(transport)) => Err(format!(
-            "网络错误：{}",
-            crate::app::bars::sanitize_network_error(&transport.to_string())
+        Err(err) => Err(crate::http_status::ureq_error_text(
+            &err,
+            crate::http_status::Verbosity::Short,
         )),
     }
 }
@@ -528,19 +527,16 @@ pub(super) fn unix_now() -> i64 {
 /// by an hour. Same trade as [`local_midnight_unix`] — not worth pulling in a timezone database.
 #[cfg(windows)]
 pub(super) fn local_utc_offset_secs() -> i64 {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-
-    let mut local = SYSTEMTIME::default();
-    // SAFETY: `GetLocalTime` writes only this one struct.
-    unsafe { GetLocalTime(&mut local) };
+    let Some(local) = super::local_time::local_wall() else {
+        return 0;
+    };
     let wall_now = wall_clock_unix(
-        i64::from(local.wYear),
-        i64::from(local.wMonth),
-        i64::from(local.wDay),
-        i64::from(local.wHour),
-        i64::from(local.wMinute),
-        i64::from(local.wSecond),
+        local.year,
+        local.month,
+        local.day,
+        local.hour,
+        local.minute,
+        local.second,
     );
     wall_now - unix_now()
 }
@@ -556,28 +552,12 @@ pub(super) fn local_utc_offset_secs() -> i64 {
 /// Takes local wall time and subtracts its offset from UTC.
 #[cfg(windows)]
 pub(super) fn local_midnight_unix() -> Option<i64> {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-
-    let mut local = SYSTEMTIME::default();
-    // SAFETY: `GetLocalTime` writes only this one struct.
-    unsafe { GetLocalTime(&mut local) };
-    let (year, month, day) = (
-        i64::from(local.wYear),
-        i64::from(local.wMonth),
-        i64::from(local.wDay),
-    );
-    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let local = super::local_time::local_wall()?;
+    if !local.has_valid_date() {
         return None;
     }
-    let wall_now = wall_clock_unix(
-        year,
-        month,
-        day,
-        i64::from(local.wHour),
-        i64::from(local.wMinute),
-        i64::from(local.wSecond),
-    );
+    let (year, month, day) = (local.year, local.month, local.day);
+    let wall_now = wall_clock_unix(year, month, day, local.hour, local.minute, local.second);
     let offset = wall_now - unix_now();
     Some(wall_clock_unix(year, month, day, 0, 0, 0) - offset)
 }
