@@ -26,7 +26,10 @@ static DEBUG_FILE: OnceLock<std::sync::Mutex<Option<std::fs::File>>> = OnceLock:
 #[cfg(debug_assertions)]
 fn debug_log(msg: &str) {
     let guard = DEBUG_FILE.get_or_init(|| std::sync::Mutex::new(None));
-    let mut lock = guard.lock().unwrap();
+    // A poisoned lock (another thread panicked while logging) must not turn a debug-only diagnostic into a panic.
+    let Ok(mut lock) = guard.lock() else {
+        return;
+    };
     if lock.is_none() {
         let path = std::env::temp_dir().join("model_harbor_cursor_debug.log");
         *lock = std::fs::File::create(path).ok();

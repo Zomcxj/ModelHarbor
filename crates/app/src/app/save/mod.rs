@@ -354,7 +354,11 @@ impl App {
         for mirror in backend.mirror_targets(path) {
             let mirror_content = backend.render_at(&root, compact, &mirror)?;
             self.auto_snapshot_before_save(&mirror);
-            backends::write_config(&mirror, &mirror_content)?;
+            // The primary file is already on disk: say so, otherwise the bare write error reads as if nothing was
+            // saved and the user retries (or worse, assumes the old config is still intact).
+            backends::write_config(&mirror, &mirror_content).map_err(|error| {
+                format!("主配置已保存，但镜像配置写入失败（{}）：{}", mirror, error)
+            })?;
         }
         // After a successful current-file save, backfill opencode's extras carrier (self.root) to stay consistent with disk
         if is_current && fmt.is_opencode_family() {
