@@ -115,3 +115,26 @@ fn current_prefs_captures_usage_range() {
     let prefs = app.current_prefs();
     assert_eq!(Range::from_key(&prefs.usage_range), Range::Week);
 }
+
+/// Test builds must never snapshot into the user's real `backups/` directory.
+///
+/// The save flow snapshots before writing, so every test that saves would otherwise deposit a fixture copy there
+/// under the same name shape and Auto tag as a genuine backup — leaving the two indistinguishable afterwards.
+/// This pins the isolation: `App::default` gives tests a temp root, and production keeps `None`.
+#[test]
+fn test_builds_snapshot_outside_the_real_backup_directory() {
+    let app = App::default();
+    let root = app.backups_root();
+    let real = crate::profiles::default_backups_root();
+    assert_ne!(root, real, "测试不得写进真实备份目录：{}", root.display());
+    assert!(
+        !root.starts_with(crate::prefs::Prefs::config_dir()),
+        "测试备份根不能落在配置目录下：{}",
+        root.display()
+    );
+    assert!(
+        root.starts_with(std::env::temp_dir()),
+        "测试备份根应当在临时目录：{}",
+        root.display()
+    );
+}

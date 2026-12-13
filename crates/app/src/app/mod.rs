@@ -310,6 +310,22 @@ fn startup_page_with(
         .map(|id| (id, backends::target_path(id, &paths.local_path(id))))
 }
 
+/// The auto-snapshot root that test builds use.
+///
+/// Tests drive the real save flow, which snapshots before writing. Under the production default every run would
+/// deposit a fixture copy into the user's `~/.modelharbor/backups`, where it is afterwards indistinguishable from a
+/// real backup (the same name shape, the same Auto tag). A per-process temp directory keeps them out of it.
+#[cfg(test)]
+fn default_snapshots_root() -> Option<std::path::PathBuf> {
+    Some(std::env::temp_dir().join(format!("model_harbor_test_backups_{}", std::process::id())))
+}
+
+/// Production keeps the default root (`backups/` under the config dir).
+#[cfg(not(test))]
+fn default_snapshots_root() -> Option<std::path::PathBuf> {
+    None
+}
+
 impl Default for App {
     fn default() -> Self {
         let prefs = crate::prefs::Prefs::load();
@@ -446,7 +462,7 @@ impl Default for App {
             backend_icons: Vec::new(),
             toolbar_icons: ToolbarIcons::default(),
             snapshot_hashes: HashMap::new(),
-            snapshots_root: None,
+            snapshots_root: default_snapshots_root(),
         };
         // The WSL master switch and the sync checkbox initialize together.
         crate::util::wsl_set_enabled(prefs.sync_wsl);
