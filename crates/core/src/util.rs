@@ -1,7 +1,7 @@
 use serde_json::{Map, Value};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -277,8 +277,13 @@ pub fn wsl_home() -> Option<String> {
         .clone()
 }
 
+/// Quote a string for POSIX `sh` as a single quoted word.
+///
+/// Inside single quotes nothing is special, so the only character needing care is `'` itself: it is written as
+/// close-quote, escaped quote, reopen-quote (`'\''`). Note the single backslash — writing two (`'\\''`) makes `sh`
+/// see an escaped backslash followed by an unterminated quote, which turns the whole script into a syntax error.
 fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\\\''"))
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 /// One item's result from a WSL batch probe.
@@ -406,24 +411,40 @@ pub fn write_wsl_file(path: &str, content: &str) -> Result<(), String> {
     if !wsl_enabled() {
         return Err("WSL 同步未开启".to_string());
     }
-    // Temp files get random names with nanosecond timestamps.
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp: PathBuf = std::env::temp_dir().join(format!(
-        "model_harbor_tmp_{}_{}.json",
-        std::process::id(),
-        nonce
-    ));
-    fs::write(&tmp, content).map_err(|e| format!("写入临时文件失败: {}", e))?;
-    let tmp_str = tmp.to_string_lossy().replace('\\', "/");
-    let tmp_wsl = win_to_wsl(&tmp_str);
-    let out = wsl_command()
-        .args(["cp", &tmp_wsl, path])
-        .output()
+    // The content goes in over stdin, never through a staging file: these configs routinely carry API keys, and a
+    // plaintext copy in the Windows temp directory outlives the write on any crash (and survives a kill between
+    // `fs::write` and `wsl cp`, which is exactly when a user is most likely to retry).
+    //
+    // `chmod 600` afterwards, unconditionally: everything written here is a user-owned config under their home
+    // directory, and the ones holding credentials must not be group/world readable. Doing it for all callers keeps
+    // a future call site from silently forgetting the step; no legitimate case wants these files readable by others.
+    let mut child = wsl_command()
+        .args([
+            "-e",
+            "sh",
+            "-c",
+            // `$1` is the destination, handed over as its own argv entry: no shell quoting to get wrong.
+            "cat > \"$1\" && chmod 600 \"$1\"",
+            "modelharbor",
+            path,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("wsl 命令失败: {}", e))?;
-    fs::remove_file(&tmp).ok();
+    // Taken (not kept): closing the pipe is what tells `cat` the content ended, so it has to happen before waiting.
+    let mut stdin = child.stdin.take();
+    let written = match stdin.as_mut() {
+        Some(pipe) => pipe.write_all(content.as_bytes()),
+        None => Ok(()),
+    };
+    drop(stdin);
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("wsl 命令失败: {}", e))?;
+    // The pipe error is reported before the exit status: a failed write usually *causes* a non-zero exit.
+    written.map_err(|e| format!("写入 wsl 失败: {}", e))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("wsl 写入失败: {}", err));
@@ -441,18 +462,42 @@ pub const CONFIG_FILE_EXTENSIONS: &[&str] = &["json", "jsonc", "yml", "yaml", "t
 
 /// Sanitize network error text: strip the URL's query/fragment and return.
 ///
-/// ureq's Transport Display includes the target URL. Shared by core and app.
+/// ureq's `Transport` Display embeds the target URL, and a URL may carry the key (`?key=…`). Two shapes occur:
+/// current ureq renders `{url}: {kind}: {message}` (URL first, no quotes), older builds rendered
+/// `… for URL "{url}"`. Both are handled — matching only the old one silently returned the text unchanged, which
+/// is the shape that leaked.
 pub fn sanitize_network_error(text: &str) -> String {
-    const MARK: &str = "for URL \"";
-    if let Some(idx) = text.find(MARK) {
-        let head = &text[..idx + MARK.len()];
-        let rest = &text[idx + MARK.len()..];
+    const LEGACY_MARK: &str = "for URL \"";
+    if let Some(idx) = text.find(LEGACY_MARK) {
+        let head = &text[..idx + LEGACY_MARK.len()];
+        let rest = &text[idx + LEGACY_MARK.len()..];
         let url = rest.split('"').next().unwrap_or(rest);
         let cut = url.find(['?', '#']).unwrap_or(url.len());
-        format!("{}{}\"", head, &url[..cut])
-    } else {
-        text.to_string()
+        return format!("{}{}\"", head, &url[..cut]);
     }
+    // Current shape: the URL starts the message and ends at the first whitespace (a URL cannot contain one).
+    let Some(start) = ["http://", "https://"]
+        .iter()
+        .filter_map(|scheme| text.find(scheme))
+        .min()
+    else {
+        return text.to_string();
+    };
+    let tail = &text[start..];
+    let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+    let raw = &tail[..end];
+    let cut = raw.find(['?', '#']).unwrap_or(raw.len());
+    // ureq writes `{url}: ` — the separator belongs to the message, so it is put back after cutting.
+    let kept = if cut < raw.len() {
+        format!(
+            "{}{}",
+            &raw[..cut],
+            if raw.ends_with(':') { ":" } else { "" }
+        )
+    } else {
+        raw.to_string()
+    };
+    format!("{}{}{}", &text[..start], kept, &tail[end..])
 }
 
 /// Strip JSONC line comments, block comments, and trailing commas into JSON serde_json can parse.
@@ -606,7 +651,8 @@ pub fn to_yaml_string(value: &serde_json::Value) -> Result<String, String> {
 
 /// baseUrl health check: returns suspicious-point labels (**UI hints only; configs are never auto-rewritten**).
 ///
-/// Covers doubled slashes (`https://host//v1`), stray trailing slashes, missing scheme, and embedded whitespace.
+/// Covers doubled slashes (`https://host//v1`), stray trailing slashes, missing scheme, embedded whitespace, and
+/// plaintext `http://` to a remote host.
 pub fn url_suspicions(url: &str) -> Vec<&'static str> {
     let trimmed = url.trim();
     let mut out = Vec::new();
@@ -632,13 +678,43 @@ pub fn url_suspicions(url: &str) -> Vec<&'static str> {
     if after_scheme.ends_with('/') {
         out.push("末尾有多余斜杠");
     }
+    // Plaintext to a remote host: requests carry credentials (Bearer / x-api-key / `?key=`), which would travel in
+    // the clear. Loopback is exempt — that traffic never leaves the machine, and local gateways are the common case.
+    if lower.starts_with("http://") && !is_loopback_host(url_host(after_scheme)) {
+        out.push("明文传输（http）");
+    }
     out
+}
+
+/// The host part of a URL's authority (userinfo, port and brackets stripped).
+fn url_host(after_scheme: &str) -> &str {
+    let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if let Some(rest) = authority.strip_prefix('[') {
+        // IPv6 literal: `[::1]:8080`.
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    }
+}
+
+/// Whether a host points back at this machine (plaintext there never crosses a network).
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        atomic_write_text, parse_number_text, set_num_opt, url_suspicions, CONFIG_FILE_EXTENSIONS,
+        atomic_write_text, parse_number_text, set_num_opt, shell_quote, url_suspicions,
+        CONFIG_FILE_EXTENSIONS,
     };
     use serde_json::{json, Map};
     use std::fs;
@@ -764,6 +840,75 @@ mod tests {
         );
     }
 
+    #[test]
+    fn url_suspicions_flags_plaintext_http_to_a_remote_host() {
+        assert_eq!(
+            url_suspicions("http://api.example.com/v1"),
+            vec!["明文传输（http）"]
+        );
+        // A port, userinfo and an IPv6 literal all still resolve to the remote host.
+        assert_eq!(
+            url_suspicions("http://user:pw@10.0.0.5:8080/v1"),
+            vec!["明文传输（http）"]
+        );
+        assert_eq!(
+            url_suspicions("http://[2001:db8::1]/v1"),
+            vec!["明文传输（http）"]
+        );
+        // Loopback never crosses a network, so it must stay clean (local gateways are the common case).
+        for local in [
+            "http://127.0.0.1:8080/v1",
+            "http://127.1.2.3/v1",
+            "http://localhost:3000/v1",
+            "http://api.localhost/v1",
+            "http://[::1]:8080/v1",
+        ] {
+            assert!(
+                url_suspicions(local).is_empty(),
+                "{local} 是回环地址，不该告警明文传输"
+            );
+        }
+        // https to a remote host is fine.
+        assert!(url_suspicions("https://api.example.com/v1").is_empty());
+    }
+
+    /// The current ureq shape puts the URL first: its query and fragment must still be cut.
+    ///
+    /// This is the shape that actually reaches the UI, and matching only the legacy one left the key in place.
+    #[test]
+    fn sanitize_network_error_strips_query_from_current_ureq_shape() {
+        let msg = "http://127.0.0.1:8080/v1/models?key=sk-secret#frag: Connection Failed: Connect error: refused";
+        let out = super::sanitize_network_error(msg);
+        assert!(!out.contains("sk-secret"), "泄露了 query：{out}");
+        assert!(!out.contains('#'), "泄露了 fragment：{out}");
+        assert!(
+            out.contains("http://127.0.0.1:8080/v1/models"),
+            "路径应保留：{out}"
+        );
+        assert!(out.contains("Connection Failed"), "错误原因应保留：{out}");
+    }
+
+    /// The legacy `for URL "…"` shape keeps working (older ureq builds, and text copied from them).
+    #[test]
+    fn sanitize_network_error_strips_query_from_legacy_shape() {
+        let msg = r#"failed for URL "https://example.com/v1?key=sk-secret#f""#;
+        let out = super::sanitize_network_error(msg);
+        assert!(!out.contains("sk-secret"), "泄露了 query：{out}");
+        assert!(out.contains("https://example.com/v1"));
+    }
+
+    /// No URL at all (DNS errors, plain IO): the text passes through untouched.
+    #[test]
+    fn sanitize_network_error_passes_through_without_url() {
+        for msg in [
+            "dns error: failed to lookup address",
+            "",
+            "connect timed out",
+        ] {
+            assert_eq!(super::sanitize_network_error(msg), msg);
+        }
+    }
+
     fn scratch_dir(tag: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("modelharbor-util-{}-{tag}", std::process::id()));
@@ -820,5 +965,106 @@ mod tests {
         );
         assert!(!err.contains("next"), "错误不得泄露正文：{err}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A quote inside a quoted word must become close-escape-reopen, with exactly **one** backslash.
+    ///
+    /// The single-backslash detail is the whole point: with two, `sh` reads an escaped backslash and then an
+    /// unterminated quote, and every path containing `'` breaks the batch probe (or worse, `rm -f`'s target).
+    #[test]
+    fn shell_quote_escapes_single_quotes_posix_correctly() {
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("/home/user/a'b"), r"'/home/user/a'\''b'");
+        // Characters that are special unquoted must pass through untouched inside the quotes.
+        assert_eq!(shell_quote("/tmp/a b"), "'/tmp/a b'");
+        assert_eq!(shell_quote("$(id)"), "'$(id)'");
+        assert_eq!(shell_quote("a;b"), "'a;b'");
+        assert_eq!(shell_quote("`id`"), "'`id`'");
+        // The buggy form would have produced two backslashes.
+        assert!(
+            !shell_quote("a'b").contains(r"\\"),
+            "转义只应有一个反斜杠，否则 sh 报引号未闭合"
+        );
+    }
+
+    /// Writing into WSL streams the content over stdin and lands a `0600` file.
+    ///
+    /// Opt-in (`MODELHARBOR_WSL_TEST=1`), like the other real-WSL tests: it starts a VM.
+    #[test]
+    fn write_wsl_file_streams_content_and_restricts_permissions() {
+        if std::env::var("MODELHARBOR_WSL_TEST").as_deref() != Ok("1") {
+            eprintln!("跳过：设置 MODELHARBOR_WSL_TEST=1 才运行真实 WSL 写入测试");
+            return;
+        }
+        if !super::wsl_usable() {
+            eprintln!("跳过：本机没有可用的 WSL");
+            return;
+        }
+        super::wsl_set_enabled(true);
+        let path = format!("/tmp/model_harbor_wsl_write_{}.yaml", std::process::id());
+        // A body with both a quote and shell metacharacters: the content travels over a pipe, so neither matters.
+        let content = "refs:\n  KEY: \"a'b\"\n  OTHER: 'x;y $(z)'\n";
+        let written = super::write_wsl_file(&path, content);
+        // Reset before asserting so a failure can't leave the switch on for the rest of the binary.
+        super::wsl_set_enabled(false);
+        written.expect("写入 WSL 文件");
+
+        let read = std::process::Command::new("wsl")
+            .args(["-e", "cat", &path])
+            .output()
+            .expect("读回 WSL 文件");
+        assert_eq!(
+            String::from_utf8_lossy(&read.stdout),
+            content,
+            "内容应逐字节一致"
+        );
+        let mode = std::process::Command::new("wsl")
+            .args(["-e", "stat", "-c", "%a", &path])
+            .output()
+            .expect("读取权限位");
+        assert_eq!(
+            String::from_utf8_lossy(&mode.stdout).trim(),
+            "600",
+            "配置可能含凭据，必须只有属主可读"
+        );
+        let _ = std::process::Command::new("wsl")
+            .args(["-e", "rm", "-f", &path])
+            .output();
+    }
+
+    /// The same escaping, verified by an actual shell: the quoted word must come back byte-identical.
+    ///
+    /// Skipped where no POSIX `sh` is reachable (plain Windows CI), since the assertion above already pins the
+    /// exact text; this one proves the text means what we think it means.
+    #[test]
+    fn shell_quote_round_trips_through_sh() {
+        let cases = [
+            "/home/user/a'b",
+            "/tmp/a b",
+            "$(id)",
+            "a;b",
+            "`id`",
+            "a'b'c",
+            "''",
+        ];
+        for case in cases {
+            let script = format!("printf %s {}", shell_quote(case));
+            let Ok(out) = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .output()
+            else {
+                return; // no sh on this machine
+            };
+            assert!(
+                out.status.success(),
+                "sh 执行失败（引号被破坏）：{case} -> {:?}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                case,
+                "引号内内容应原样返回：{case}"
+            );
+        }
     }
 }
