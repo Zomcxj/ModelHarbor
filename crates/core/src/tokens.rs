@@ -154,7 +154,20 @@ impl StationTokens {
 
     /// Flush to a given path (unit tests). The atomic-write strategy is shared with the settings file.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        crate::util::atomic_write_text(path, &self.to_json())
+        // Station PATs: narrow the file's ACL to the owner as part of the write.
+        crate::util::atomic_write_text_private(path, &self.to_json())
+    }
+
+    /// Narrow the ACL of a `tokens.json` that is already on disk.
+    ///
+    /// The write path only hardens files it writes, so anyone who saved before this fix keeps a permissive file
+    /// until their next save. Called once at startup; a permission change only — the content is never read or
+    /// rewritten, so a failure (or a filesystem without DACL support) leaves the file exactly as it was.
+    pub fn harden_existing_permissions() {
+        let path = Self::path();
+        if path.is_file() {
+            let _ = crate::fileperm::restrict_to_owner(&path);
+        }
     }
 
     /// Take a station's token (empty string when absent).

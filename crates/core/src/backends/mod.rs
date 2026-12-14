@@ -393,6 +393,18 @@ pub fn write_config(path: &str, content: &str) -> Result<(), String> {
     }
 }
 
+/// Unified write for a file that holds credentials.
+///
+/// Same flow as [`write_config`], with the local file's ACL narrowed to the owner before the content lands. The WSL
+/// branch needs nothing extra here: `write_wsl_file` already applies `chmod 600` to what it writes.
+pub fn write_config_private(path: &str, content: &str) -> Result<(), String> {
+    if is_wsl_path(path) {
+        crate::util::write_wsl_file(path, content)
+    } else {
+        crate::util::atomic_write_text_private(std::path::Path::new(path), content)
+    }
+}
+
 /// Shared implementation of [`Backend::load_target_root`]: each backend only supplies a parse function and an empty root for "file missing".
 ///
 /// An existing but unreadable / unparseable file returns Err, with the path attached.

@@ -3,6 +3,7 @@ pub mod billing;
 pub mod convert;
 pub mod credentials;
 pub mod discovery;
+pub mod fileperm;
 pub mod format;
 pub mod http_status;
 pub mod model;

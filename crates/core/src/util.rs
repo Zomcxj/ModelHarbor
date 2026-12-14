@@ -181,6 +181,19 @@ pub fn parse_number_text(v: &str) -> Option<Value> {
 /// to a backup name; after a successful replace the backup is deleted, on failure it moves back. Error
 /// text carries paths only, never content.
 pub fn atomic_write_text(path: &Path, content: &str) -> Result<(), String> {
+    atomic_write_text_inner(path, content, false)
+}
+
+/// Atomic write for a file that holds credentials: its ACL is narrowed to the owner **before** the content is
+/// written, so there is no window in which a broadly-readable file already holds the secret.
+///
+/// The narrowing is best-effort: a filesystem without DACL support (FAT, some network shares) must not stop the
+/// save. The error goes to the caller only as a note — it is logged, not raised.
+pub fn atomic_write_text_private(path: &Path, content: &str) -> Result<(), String> {
+    atomic_write_text_inner(path, content, true)
+}
+
+fn atomic_write_text_inner(path: &Path, content: &str, private: bool) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
             fs::create_dir_all(dir)
@@ -195,10 +208,16 @@ pub fn atomic_write_text(path: &Path, content: &str) -> Result<(), String> {
     let result = (|| -> Result<(), String> {
         let mut temp = fs::File::create(&temp_path)
             .map_err(|err| format!("写入临时文件失败（{}）：{}", path.display(), err))?;
+        if private {
+            // Before the content goes in: at this point the temp file is still empty, so a failure here has not
+            // exposed anything. Checked before `write_all` on purpose.
+            let _ = crate::fileperm::restrict_to_owner(&temp_path);
+        }
         temp.write_all(content.as_bytes())
             .map_err(|err| format!("写入临时文件失败（{}）：{}", path.display(), err))?;
         temp.sync_all()
             .map_err(|err| format!("同步临时文件失败（{}）：{}", path.display(), err))?;
+        drop(temp);
         replace_file(&temp_path, path, file_name)
             .map_err(|err| format!("替换文件失败（{}）：{}", path.display(), err))
     })();

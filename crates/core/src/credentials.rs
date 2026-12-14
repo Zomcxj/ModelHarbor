@@ -104,7 +104,8 @@ pub fn save_at(path: &str, providers: &[ProviderRow]) -> Result<(), String> {
     }
 
     let content = to_yaml_string(&Value::Object(object.clone()))?;
-    crate::backends::write_config(path, &content)
+    // Credentials file: written through the owner-only path.
+    crate::backends::write_config_private(path, &content)
 }
 
 /// Generate DSH's default credential reference name from the provider key.
