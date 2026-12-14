@@ -43,6 +43,7 @@ fn main() -> eframe::Result {
     install_crash_logger();
     // Tighten credential files written before the ACL fix. Permission-only, runs once, best-effort.
     model_harbor_core::tokens::StationTokens::harden_existing_permissions();
+    model_harbor_core::backends::deepseek_harness::harden_existing_credential_stores();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1250.0, 820.0])

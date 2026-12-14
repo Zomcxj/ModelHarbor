@@ -75,6 +75,31 @@ fn credentials_path(config_path: &str) -> String {
     crate::util::sibling_path(config_path, ".credentials.yaml")
 }
 
+/// Tighten the ACL of every credential store DSH already has on disk.
+///
+/// Two layouts exist and both hold API keys: the harness-wide `~/.dsh/.credentials.yaml` (what this backend reads
+/// and writes) and a per-profile `.credentials.yaml` that DSH itself may also have created. The write path only
+/// covers files written *after* the ACL fix, and reading only covers the store of a page that actually gets opened,
+/// so a store written earlier stays readable by whatever group the profile grants until something touches it.
+/// Called once at startup: permission only, never content.
+pub fn harden_existing_credential_stores() {
+    let harness_wide = credentials_path(&format!(
+        "{}\\cordis.patch.yml",
+        profile_dir(PROFILE_FALLBACK)
+    ));
+    let mut candidates = vec![harness_wide];
+    for profile in existing_profiles() {
+        candidates.push(format!("{}\\.credentials.yaml", profile_dir(profile)));
+    }
+    for path in candidates {
+        // WSL paths carry their own `chmod 600` from `write_wsl_file`; a Windows DACL does not apply there.
+        if crate::util::is_wsl_path(&path) || !std::path::Path::new(&path).is_file() {
+            continue;
+        }
+        let _ = crate::fileperm::restrict_to_owner(std::path::Path::new(&path));
+    }
+}
+
 /// The candidate profiles present on this machine, in priority order.
 fn existing_profiles() -> Vec<&'static str> {
     PROFILE_CANDIDATES

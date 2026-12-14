@@ -24,7 +24,13 @@ pub fn load_root(config_path: &str) -> Result<Value, String> {
 /// Read the credentials root at an explicit path.
 ///
 /// Backends whose store does not sit next to the config document (DSH) pass their own path.
+///
+/// Reading also tightens the file's ACL (best effort, silent). The write path already does this for what it writes,
+/// but a store written before that existed stays readable by any group the profile happens to grant — reading is
+/// the one moment the app is guaranteed to know the file is there, so it is where the existing case gets covered
+/// without enumerating profile directories. No content is touched: a failure leaves the file exactly as it was.
 pub fn load_root_at(path: &str) -> Result<Value, String> {
+    harden_existing(path);
     let content = read_config_content(path).map_err(|e| format!("读取失败（{path}）: {e}"))?;
     if content.trim().is_empty() {
         return Ok(skeleton_root());
@@ -35,6 +41,16 @@ pub fn load_root_at(path: &str) -> Result<Value, String> {
         return Err(format!("凭据文件根节点必须是对象（{path}）"));
     }
     Ok(root)
+}
+
+/// Narrow an existing credentials file's ACL to its owner (best effort).
+///
+/// WSL paths are left alone: `write_wsl_file` already applies `chmod 600` there, and setting a Windows DACL on a
+/// `/home/...` string would only produce a meaningless error.
+fn harden_existing(path: &str) {
+    if !path.is_empty() && !crate::util::is_wsl_path(path) {
+        let _ = crate::fileperm::restrict_to_owner(std::path::Path::new(path));
+    }
 }
 
 /// The skeleton of a brand-new credentials file.

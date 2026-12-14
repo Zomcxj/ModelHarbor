@@ -191,6 +191,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Reading an existing credentials file tightens its ACL.
+    ///
+    /// The write path only covers files it writes; a store created before this fix stays loose until something
+    /// touches it. Reading is that moment.
+    #[cfg(windows)]
+    #[test]
+    fn loading_credentials_tightens_an_existing_loose_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "model_harbor_cred_read_{}_{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("创建测试目录");
+        let path = dir.join(".credentials.yaml");
+        std::fs::write(&path, "version: 1\nrefs: {}\n").expect("写入宽松凭据文件");
+
+        let (_, before) = match acl(&path) {
+            Some(acl) => acl,
+            None => {
+                eprintln!("跳过：拿不到 ACL（PowerShell 不可用）");
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+        };
+        assert!(
+            before.iter().any(|(_, inherited)| *inherited),
+            "前置条件：新建文件应当带继承 ACE，否则这个用例什么都证明不了"
+        );
+
+        crate::credentials::load_root_at(&path.display().to_string()).expect("读取凭据文件");
+        assert_locked_down(&path);
+        // And the content is untouched: hardening must never rewrite the store.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap_or_default(),
+            "version: 1\nrefs: {}\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// After hardening, nothing is inherited any more and only the owner, SYSTEM and Administrators can reach it.
     ///
     /// The point of the fix: the inherited ACEs on a stock profile are *usually* fine, but a machine with a sandbox
