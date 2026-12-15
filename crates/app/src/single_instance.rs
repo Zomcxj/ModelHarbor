@@ -137,7 +137,8 @@ mod tests {
     #[test]
     fn window_lookup_gives_up_within_the_budget() {
         let started = Instant::now();
-        let found = retry_until::<isize>(|| None, Duration::from_millis(40), Duration::from_millis(5));
+        let found =
+            retry_until::<isize>(|| None, Duration::from_millis(40), Duration::from_millis(5));
         assert_eq!(found, None);
         assert!(
             started.elapsed() < Duration::from_secs(2),
