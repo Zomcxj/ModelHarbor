@@ -10,6 +10,37 @@ pub const MUTEX_NAME: &str = r"Local\ModelHarbor.SingleInstance";
 #[cfg(target_os = "windows")]
 const WINDOW_TITLE: &str = "ModelHarbor";
 
+/// 等待主窗口出现的总预算：主进程可能刚拿到互斥体，窗口还没建好。
+#[cfg(target_os = "windows")]
+const WINDOW_WAIT_BUDGET: std::time::Duration = std::time::Duration::from_millis(3000);
+
+/// 轮询间隔：窗口通常几十毫秒内就绪，50ms 兼顾响应与开销。
+#[cfg(target_os = "windows")]
+const WINDOW_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// 在预算内反复调用 `find`，直到它返回 `Some` 或预算耗尽。
+///
+/// 第二实例拿到互斥体时，主进程可能尚未创建窗口；不重试就会「检测到已有实例，
+/// 却找不到可唤醒的窗口」，用户看到的是点了没反应。
+#[cfg(target_os = "windows")]
+fn retry_until<T>(
+    mut find: impl FnMut() -> Option<T>,
+    budget: std::time::Duration,
+    interval: std::time::Duration,
+) -> Option<T> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if let Some(value) = find() {
+            return Some(value);
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        std::thread::sleep(interval.min(deadline - now));
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use std::sync::OnceLock;
@@ -47,10 +78,17 @@ mod imp {
     /// `SetForegroundWindow` 受前台锁约束，可能静默失败；窗口恢复显示本身已满足需求。
     pub fn restore_existing() {
         let title = wide(super::WINDOW_TITLE);
-        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-        if hwnd.is_null() {
+        let hwnd = super::retry_until(
+            || {
+                let h = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+                (!h.is_null()).then_some(h)
+            },
+            super::WINDOW_WAIT_BUDGET,
+            super::WINDOW_POLL_INTERVAL,
+        );
+        let Some(hwnd) = hwnd else {
             return;
-        }
+        };
         unsafe {
             ShowWindowAsync(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
@@ -72,11 +110,38 @@ pub fn restore_existing() {}
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn second_acquire_reports_an_existing_instance() {
         let name = r"Local\ModelHarbor.Test.SingleInstance";
         assert!(acquire(name), "首次获取应成为唯一实例");
         assert!(!acquire(name), "同名互斥体已存在时应判定为第二实例");
+    }
+
+    #[test]
+    fn window_lookup_waits_for_a_window_that_appears_late() {
+        let mut attempts = 0;
+        let found = retry_until(
+            || {
+                attempts += 1;
+                (attempts >= 3).then_some(42)
+            },
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+        );
+        assert_eq!(found, Some(42), "窗口稍后出现时应继续等待");
+        assert_eq!(attempts, 3, "找到后应立即停止重试");
+    }
+
+    #[test]
+    fn window_lookup_gives_up_within_the_budget() {
+        let started = Instant::now();
+        let found = retry_until::<isize>(|| None, Duration::from_millis(40), Duration::from_millis(5));
+        assert_eq!(found, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "超出预算必须放弃，不能无限等待"
+        );
     }
 }
