@@ -639,17 +639,12 @@ impl App {
                     let tokens = toolbar_icon_button(
                         ui,
                         self.toolbar_icons.key_round.as_ref(),
-                        self.show_tokens,
+                        self.token_panel.is_open,
                         ui.visuals().text_color(),
                     )
                     .on_hover_text("令牌");
                     if tokens.clicked() {
-                        self.show_tokens = !self.show_tokens;
-                        if self.show_tokens {
-                            // Clear drafts when reopening.
-                            self.token_draft.clear();
-                            self.token_uid_draft.clear();
-                        }
+                        self.token_panel.toggle();
                     }
 
                     // Health: gathers duplicate names / invalid numbers / suspicious URLs / cross-gateway references into one list.

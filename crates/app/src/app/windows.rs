@@ -5,7 +5,7 @@ impl super::App {
     ///
     /// The window is confined inside the main window, with fixed height and internal scrolling for overflow.
     pub(in crate::app) fn ui_tokens_window(&mut self, ctx: &egui::Context) {
-        if !self.show_tokens {
+        if !self.token_panel.is_open {
             return;
         }
         // Fixed height: many stations must not stretch the window unboundedly — content goes to the internal scroll area.
@@ -38,7 +38,7 @@ impl super::App {
                     });
             });
         if !open {
-            self.show_tokens = false;
+            self.token_panel.close();
         }
     }
 

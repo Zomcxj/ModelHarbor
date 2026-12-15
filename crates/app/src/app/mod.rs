@@ -22,6 +22,7 @@ mod providers;
 mod providers_form;
 mod save;
 mod status;
+mod token_panel;
 pub(in crate::app) use status::{status_color, StatusLevel};
 mod syntax;
 pub(in crate::app) mod usage;
@@ -162,14 +163,8 @@ pub struct App {
     balance_batch: bool,
     /// Station panel access tokens (PAT, `.modelharbor/tokens.json`): station-level, shared by several providers.
     tokens: crate::tokens::StationTokens,
-    /// Whether the token management panel is expanded.
-    show_tokens: bool,
-    /// Text being edited in the token panel (key = station origin), unsaved drafts.
-    token_draft: HashMap<String, String>,
-    /// Drafts of the token panel's "user ID" (the `New-Api-User` header; may stay empty).
-    token_uid_draft: HashMap<String, String>,
-    /// Stations whose "show" was clicked (per-row mask toggle, defaulting to the global "show keys").
-    token_reveal: HashSet<String>,
+    /// Transient lifecycle and drafts for the station-token popover.
+    token_panel: token_panel::TokenPanelState,
     /// Throttle and serialization state for model latency probes (in-memory only, reset on restart).
     probe: ProbeGate,
     /// Network-guard verdict: `Some(reason)` = a system proxy / VPN was detected and model latency tests are disabled.
@@ -401,10 +396,7 @@ impl Default for App {
             balance: HashMap::new(),
             balance_batch: false,
             tokens: crate::tokens::StationTokens::load(),
-            show_tokens: false,
-            token_draft: HashMap::new(),
-            token_uid_draft: HashMap::new(),
-            token_reveal: HashSet::new(),
+            token_panel: token_panel::TokenPanelState::default(),
             probe: ProbeGate::default(),
             net_guard: crate::netguard::detect(),
             allow_model_test_with_proxy: prefs.allow_model_test_with_proxy,

@@ -46,13 +46,15 @@ impl App {
 
         // On open, drafts fill from saved values (masked display; empty default = unset).
         for (origin, _) in &stations {
-            if !self.token_draft.contains_key(origin) {
+            if !self.token_panel.draft.contains_key(origin) {
                 let existing = self.tokens.get(origin).to_string();
-                self.token_draft.insert(origin.clone(), existing);
+                self.token_panel.draft.insert(origin.clone(), existing);
             }
-            if !self.token_uid_draft.contains_key(origin) {
+            if !self.token_panel.user_id_draft.contains_key(origin) {
                 let existing = self.tokens.user_id(origin).to_string();
-                self.token_uid_draft.insert(origin.clone(), existing);
+                self.token_panel
+                    .user_id_draft
+                    .insert(origin.clone(), existing);
             }
         }
 
@@ -64,7 +66,7 @@ impl App {
         for (origin, keys) in &stations {
             let is_sub2api = self.tokens.is_sub2api(origin);
             let configured = self.tokens.has(origin);
-            let revealed = self.show_api_keys || self.token_reveal.contains(origin);
+            let revealed = self.show_api_keys || self.token_panel.revealed.contains(origin);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(origin).monospace());
                 // Station kind: NewAPI (the panel system) or sub2api (querying /v1/usage directly).
@@ -109,7 +111,7 @@ impl App {
             if !is_sub2api {
                 ui.horizontal(|ui| {
                     // The hint text's color comes from the theme (`theme::Palette::hint_color`).
-                    if let Some(draft) = self.token_draft.get_mut(origin) {
+                    if let Some(draft) = self.token_panel.draft.get_mut(origin) {
                         crate::ui::text_edit(
                             ui,
                             egui::TextEdit::singleline(draft)
@@ -145,7 +147,7 @@ impl App {
                             .small()
                             .color(ui.visuals().weak_text_color()),
                     );
-                    if let Some(draft) = self.token_uid_draft.get_mut(origin) {
+                    if let Some(draft) = self.token_panel.user_id_draft.get_mut(origin) {
                         crate::ui::text_edit(
                             ui,
                             egui::TextEdit::singleline(draft)
@@ -182,9 +184,7 @@ impl App {
 
         // Per-row visibility: an "or" with the global "show keys".
         if let Some(origin) = toggle_reveal {
-            if !self.token_reveal.remove(&origin) {
-                self.token_reveal.insert(origin);
-            }
+            self.token_panel.toggle_reveal(origin);
         }
         // Station-kind switch: persists and drops the station's usage cache (the query path changed).
         if let Some(origin) = toggle_kind {
@@ -211,9 +211,15 @@ impl App {
             }
         }
         if let Some(origin) = save {
-            let token = self.token_draft.get(&origin).cloned().unwrap_or_default();
+            let token = self
+                .token_panel
+                .draft
+                .get(&origin)
+                .cloned()
+                .unwrap_or_default();
             let uid = self
-                .token_uid_draft
+                .token_panel
+                .user_id_draft
                 .get(&origin)
                 .cloned()
                 .unwrap_or_default();
@@ -240,8 +246,7 @@ impl App {
         }
         if let Some(origin) = remove {
             self.tokens.remove(&origin);
-            self.token_draft.remove(&origin);
-            self.token_uid_draft.remove(&origin);
+            self.token_panel.remove_drafts(&origin);
             match self.tokens.save() {
                 Ok(()) => {
                     self.set_status_ok(format!("已删除 {} 的面板令牌", origin));
