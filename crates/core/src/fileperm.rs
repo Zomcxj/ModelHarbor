@@ -115,11 +115,30 @@ mod tests {
                 owner = rest.trim().to_string();
             } else if let Some(rest) = line.trim().strip_prefix("ACE=") {
                 if let Some((sid, inherited)) = rest.split_once('|') {
-                    aces.push((sid.trim().to_string(), inherited.trim() == "True"));
+                    let sid = sid.trim().to_string();
+                    // 无法解析成 SID（本地化账户名或 runner 的 ACL 视图异常）时整份结果不可信。
+                    if sid.is_empty() {
+                        return None;
+                    }
+                    aces.push((sid, inherited.trim() == "True"));
                 }
             }
         }
         Some((owner, aces))
+    }
+
+    /// Give `Everyone` explicit read access, returning false when `icacls` cannot do it.
+    ///
+    /// The tests must not rely on the temp directory's inherited ACL: a CI runner's temp profile may carry none,
+    /// and then "a new file is loose" is false before the code under test even runs.
+    #[cfg(windows)]
+    fn grant_everyone_read(path: &Path) -> bool {
+        std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
     }
 
     /// Every remaining ACE must be trusted, and nothing may be inherited.
@@ -166,6 +185,11 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
+        if acl(&path).is_none() {
+            eprintln!("跳过：无法可靠读取 ACL（{}）", path.display());
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
         assert_locked_down(&path);
 
         // 2. Replace an existing (already restricted) file — the ACL must survive the rename.
@@ -180,11 +204,21 @@ mod tests {
         // 3. A pre-existing target with the default inherited ACL gets tightened in place.
         let loose = dir.join("loose.json");
         std::fs::write(&loose, "{}").expect("写入宽松文件");
-        let (_, before) = acl(&loose).expect("读初始 ACL");
-        assert!(
-            before.iter().any(|(_, inherited)| *inherited),
-            "前置条件：新建文件应当带继承 ACE，否则这个用例什么都证明不了"
-        );
+        if !grant_everyone_read(&loose) {
+            eprintln!("跳过：无法显式授予 Everyone 权限（{}）", loose.display());
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let Some((_, before)) = acl(&loose) else {
+            eprintln!("跳过：无法可靠读取 ACL（{}）", loose.display());
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        if !before.iter().any(|(sid, _)| sid == "S-1-1-0") {
+            eprintln!("跳过：该环境无法观察 Everyone 授权（{before:?}）");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
         crate::util::atomic_write_text_private(&loose, "{\"b\":1}").expect("写入宽松目标");
         assert_locked_down(&loose);
 
@@ -207,6 +241,11 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("创建测试目录");
         let path = dir.join(".credentials.yaml");
         std::fs::write(&path, "version: 1\nrefs: {}\n").expect("写入宽松凭据文件");
+        if !grant_everyone_read(&path) {
+            eprintln!("跳过：无法显式授予 Everyone 权限（{}）", path.display());
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
 
         let (_, before) = match acl(&path) {
             Some(acl) => acl,
@@ -216,10 +255,11 @@ mod tests {
                 return;
             }
         };
-        assert!(
-            before.iter().any(|(_, inherited)| *inherited),
-            "前置条件：新建文件应当带继承 ACE，否则这个用例什么都证明不了"
-        );
+        if !before.iter().any(|(sid, _)| sid == "S-1-1-0") {
+            eprintln!("跳过：该环境无法观察 Everyone 授权（{before:?}）");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
 
         crate::credentials::load_root_at(&path.display().to_string()).expect("读取凭据文件");
         assert_locked_down(&path);
